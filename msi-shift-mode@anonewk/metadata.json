@@ -1,0 +1,8 @@
+{
+  "uuid": "msi-shift-mode@anonewk",
+  "name": "MSI Shift Mode",
+  "description": "Panel indicator for MSI laptops using the msi-ec kernel module.\n\n- Switch the performance mode (EC shift mode: eco / comfort / turbo)\n- Show the GPU temperature and fan speed reported by the EC, without waking up the NVIDIA GPU\n- Toggle Cooler Boost\n\nRequires the msi-ec module from github.com/MControlSuite/msi-ec and write access to its sysfs files. See the README for setup.",
+  "shell-version": ["45", "46", "47", "48", "49"],
+  "url": "https://gitlab.com/anonewk/msi-shift-mode",
+  "version-name": "1.0.0"
+}
