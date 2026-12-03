@@ -140,6 +140,25 @@ sudo systemctl daemon-reload
 sudo groupdel msi-ec
 ```
 
+## Development
+
+The source repository is on GitLab:
+<https://gitlab.com/anonewk/msi-shift-mode>. A read-only mirror may exist on
+GitHub: please open issues and merge requests on GitLab.
+
+Static checks (the same as the CI pipeline runs), with Node.js installed:
+
+```sh
+npm ci
+npm run lint
+python3 ci/check-metadata.py
+```
+
+Branches: `main` is always releasable and only changes through merge
+requests with a passing pipeline. Work happens on short-lived branches
+(`feat/...`, `fix/...`, `docs/...`). Releases are tags `vX.Y.Z` on `main`,
+matching `version-name` in `metadata.json`.
+
 ## How this was made
 
 This extension was written with the help of an AI assistant (Claude, by
