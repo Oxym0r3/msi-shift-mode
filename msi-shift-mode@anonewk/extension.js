@@ -72,7 +72,8 @@ async function writeSysfs(path, value, cancellable) {
             new GLib.Bytes(encoder.encode(value)),
             GLib.PRIORITY_DEFAULT, cancellable);
     } finally {
-        await stream.close_async(GLib.PRIORITY_DEFAULT, null);
+        // A failing close must not hide the error of the write itself.
+        await stream.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
     }
 }
 
@@ -100,12 +101,12 @@ async function findNvidiaGpu(cancellable) {
         }
         return null;
     } finally {
-        await enumerator.close_async(GLib.PRIORITY_DEFAULT, null);
+        await enumerator.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
     }
 }
 
-const MsiGpuIndicator = GObject.registerClass(
-class MsiGpuIndicator extends PanelMenu.Button {
+const MsiShiftModeIndicator = GObject.registerClass(
+class MsiShiftModeIndicator extends PanelMenu.Button {
     _init(name) {
         super._init(0.5, name);
         this._name = name;
@@ -113,6 +114,8 @@ class MsiGpuIndicator extends PanelMenu.Button {
         this._gpuPath = null;
         this._modeItems = new Map();
         this._boostItem = null;
+        this._timeoutId = 0;
+        this._refreshGen = 0;
 
         const box = new St.BoxLayout({style_class: 'panel-status-menu-box'});
         this._icon = new St.Icon({
@@ -144,14 +147,8 @@ class MsiGpuIndicator extends PanelMenu.Button {
 
         this.menu.connect('open-state-changed', (_menu, open) => {
             if (open)
-                this._refresh();
+                this._refreshSafe();
         });
-
-        this._timeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT,
-            REFRESH_SECONDS, () => {
-                this._refresh();
-                return GLib.SOURCE_CONTINUE;
-            });
 
         this._setup().catch(e => {
             if (!this._cancellable.is_cancelled())
@@ -160,7 +157,15 @@ class MsiGpuIndicator extends PanelMenu.Button {
     }
 
     async _setup() {
-        this._gpuPath = await findNvidiaGpu(this._cancellable);
+        try {
+            this._gpuPath = await findNvidiaGpu(this._cancellable);
+        } catch (e) {
+            if (this._cancellable.is_cancelled())
+                return;
+            // Without a GPU path the mode menu and Cooler Boost still work.
+            console.warn(`${this._name}: cannot look for the NVIDIA GPU:`, e);
+            this._gpuPath = null;
+        }
 
         const available =
             await readSysfs(PATHS.availableModes, this._cancellable);
@@ -188,10 +193,29 @@ class MsiGpuIndicator extends PanelMenu.Button {
         }
 
         await this._refresh();
+        if (this._cancellable.is_cancelled())
+            return;
+
+        // Started only now, so that no refresh runs on a half-built menu.
+        this._timeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT,
+            REFRESH_SECONDS, () => {
+                this._refreshSafe();
+                return GLib.SOURCE_CONTINUE;
+            });
+    }
+
+    _refreshSafe() {
+        this._refresh().catch(e => {
+            if (!this._cancellable.is_cancelled())
+                console.error(`${this._name}:`, e);
+        });
     }
 
     async _refresh() {
         const cancellable = this._cancellable;
+        // Refreshes can overlap (timer, menu opening, after a write): only the
+        // most recent one updates the UI, so an older read can't win.
+        const gen = ++this._refreshGen;
         const [mode, temp, fan, runtime, boost] = await Promise.all([
             readSysfs(PATHS.shiftMode, cancellable),
             readSysfs(PATHS.gpuTemp, cancellable),
@@ -201,7 +225,7 @@ class MsiGpuIndicator extends PanelMenu.Button {
                 : null,
             this._boostItem ? readSysfs(PATHS.coolerBoost, cancellable) : null,
         ]);
-        if (cancellable.is_cancelled())
+        if (cancellable.is_cancelled() || gen !== this._refreshGen)
             return;
 
         const suspended = runtime === 'suspended';
@@ -249,22 +273,24 @@ class MsiGpuIndicator extends PanelMenu.Button {
             Main.notifyError(this._name,
                 `Cannot write "${value}" to ${path}: ${e.message}`);
         }
-        await this._refresh();
+        this._refreshSafe();
     }
 
-    destroy() {
+    // PanelMenu.Button connects 'destroy' to _onDestroy(), so this runs
+    // whoever destroys the actor (disable() or GNOME Shell itself).
+    _onDestroy() {
         this._cancellable.cancel();
         if (this._timeoutId) {
             GLib.source_remove(this._timeoutId);
             this._timeoutId = 0;
         }
-        super.destroy();
+        super._onDestroy();
     }
 });
 
-export default class MsiGpuModeExtension extends Extension {
+export default class MsiShiftModeExtension extends Extension {
     enable() {
-        this._indicator = new MsiGpuIndicator(this.metadata.name);
+        this._indicator = new MsiShiftModeIndicator(this.metadata.name);
         Main.panel.addToStatusArea(this.uuid, this._indicator);
     }
 
