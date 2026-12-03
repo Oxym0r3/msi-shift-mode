@@ -7,12 +7,18 @@ A GNOME Shell panel indicator for MSI laptops running Linux with the
 - Switches the mode from a menu, like MSI Center does on Windows
 - Shows the **GPU fan speed** and whether the **NVIDIA GPU is active or suspended**
 - Toggles **Cooler Boost** (fans at full speed)
+- While the menu is open, shows the GPU **P-state, clocks and power draw**
 
-The NVIDIA GPU is never queried directly (no `nvidia-smi`, no NVML): the
-temperature and fan speed come from the embedded controller (EC), and the GPU
-state is read from its runtime power management status. A suspended GPU stays
-suspended, so the indicator doesn't drain the battery on hybrid graphics
-laptops.
+The panel never queries the NVIDIA GPU: the temperature and fan speed come
+from the embedded controller (EC), and the GPU state is read from its runtime
+power management status. A suspended GPU stays suspended, so the indicator
+doesn't drain the battery on hybrid graphics laptops.
+
+The P-state line is the only exception: it runs `nvidia-smi` every 2 seconds,
+only while the menu is open and only if the GPU is already awake. Querying
+the GPU resets its idle timer, so it would never go to sleep if this ran all
+the time. The GPU voltage isn't shown: NVIDIA doesn't expose it on GeForce
+cards.
 
 ## Why
 

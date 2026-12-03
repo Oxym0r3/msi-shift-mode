@@ -5,8 +5,10 @@
 // - switches the EC shift mode (eco / comfort / turbo)
 // - shows the GPU temperature and fan speed reported by the EC
 // - toggles Cooler Boost
-// The NVIDIA GPU itself is never queried: only its runtime PM state is read,
-// so a suspended GPU stays suspended.
+// - while the menu is open and the NVIDIA GPU is already awake, shows its
+//   P-state, clocks and power draw (nvidia-smi)
+// Otherwise the NVIDIA GPU itself is never queried: only its runtime PM state
+// is read, so a suspended GPU stays suspended.
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -26,6 +28,7 @@ Gio._promisify(Gio.FileEnumerator.prototype, 'next_files_async');
 Gio._promisify(Gio.FileEnumerator.prototype, 'close_async');
 Gio._promisify(Gio.OutputStream.prototype, 'write_bytes_async');
 Gio._promisify(Gio.IOStream.prototype, 'close_async');
+Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async');
 
 const EC_DIR = '/sys/devices/platform/msi-ec';
 const PATHS = {
@@ -39,6 +42,12 @@ const PCI_DIR = '/sys/bus/pci/devices';
 const NVIDIA_VENDOR = '0x10de';
 const DISPLAY_CLASS_PREFIX = '0x03';
 const REFRESH_SECONDS = 5;
+// nvidia-smi is only run while the menu is open, at this interval.
+const CLOCKS_REFRESH_SECONDS = 2;
+const NVIDIA_SMI_QUERY = [
+    '--query-gpu=pstate,clocks.gr,clocks.mem,power.draw',
+    '--format=csv,noheader,nounits',
+];
 
 const MODES = {
     eco: {label: 'Eco', icon: 'power-profile-power-saver-symbolic'},
@@ -74,6 +83,32 @@ async function writeSysfs(path, value, cancellable) {
     } finally {
         // A failing close must not hide the error of the write itself.
         await stream.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+    }
+}
+
+// Runs nvidia-smi and returns {pstate, gpuClock, memClock, power} (strings,
+// power may be null), or null if the output can't be parsed.
+async function queryNvidiaSmi(nvidiaSmi, cancellable) {
+    const proc = Gio.Subprocess.new([nvidiaSmi, ...NVIDIA_SMI_QUERY],
+        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+    const onCancel = cancellable.connect(() => proc.force_exit());
+    try {
+        const [stdout] = await proc.communicate_utf8_async(null, cancellable);
+        if (!proc.get_successful())
+            return null;
+        const fields = stdout.trim().split('\n')[0].split(',').map(f => f.trim());
+        if (fields.length < 4 || !/^P\d+$/.test(fields[0]))
+            return null;
+        const [pstate, gpuClock, memClock, power] = fields;
+        const watts = Number.parseFloat(power);
+        return {
+            pstate,
+            gpuClock,
+            memClock,
+            power: Number.isFinite(watts) ? watts.toFixed(1) : null,
+        };
+    } finally {
+        cancellable.disconnect(onCancel);
     }
 }
 
@@ -116,6 +151,9 @@ class MsiShiftModeIndicator extends PanelMenu.Button {
         this._boostItem = null;
         this._timeoutId = 0;
         this._refreshGen = 0;
+        this._nvidiaSmi = GLib.find_program_in_path('nvidia-smi');
+        this._clocksTimeoutId = 0;
+        this._clocksBusy = false;
 
         const box = new St.BoxLayout({style_class: 'panel-status-menu-box'});
         this._icon = new St.Icon({
@@ -136,6 +174,9 @@ class MsiShiftModeIndicator extends PanelMenu.Button {
         this.menu.addMenuItem(this._tempItem);
         this.menu.addMenuItem(this._fanItem);
         this.menu.addMenuItem(this._stateItem);
+        this._clocksItem = new PopupMenu.PopupMenuItem('', {reactive: false});
+        this._clocksItem.visible = false;
+        this.menu.addMenuItem(this._clocksItem);
 
         this.menu.addMenuItem(
             new PopupMenu.PopupSeparatorMenuItem('Performance mode'));
@@ -148,6 +189,7 @@ class MsiShiftModeIndicator extends PanelMenu.Button {
         this.menu.connect('open-state-changed', (_menu, open) => {
             if (open)
                 this._refreshSafe();
+            this._setClocksPolling(open);
         });
 
         this._setup().catch(e => {
@@ -264,6 +306,69 @@ class MsiShiftModeIndicator extends PanelMenu.Button {
         this._boostItem?.setToggleState(boost === 'on');
     }
 
+    // nvidia-smi wakes a suspended GPU and resets the idle timer of an awake
+    // one, so it only runs while the menu is open, and only if the GPU is
+    // already awake according to its runtime PM status.
+    _setClocksPolling(enabled) {
+        if (this._clocksTimeoutId) {
+            GLib.source_remove(this._clocksTimeoutId);
+            this._clocksTimeoutId = 0;
+        }
+        if (!enabled || !this._nvidiaSmi)
+            return;
+        this._refreshClocksSafe();
+        this._clocksTimeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT,
+            CLOCKS_REFRESH_SECONDS, () => {
+                this._refreshClocksSafe();
+                return GLib.SOURCE_CONTINUE;
+            });
+    }
+
+    _refreshClocksSafe() {
+        if (this._clocksBusy)
+            return;
+        this._clocksBusy = true;
+        this._refreshClocks().catch(e => {
+            if (!this._cancellable.is_cancelled())
+                console.error(`${this._name}:`, e);
+        }).finally(() => {
+            this._clocksBusy = false;
+        });
+    }
+
+    async _refreshClocks() {
+        const cancellable = this._cancellable;
+        if (!this._gpuPath)
+            return;
+        const runtime = await readSysfs(
+            `${this._gpuPath}/power/runtime_status`, cancellable);
+        if (cancellable.is_cancelled())
+            return;
+        this._clocksItem.visible = true;
+        if (runtime !== 'active') {
+            this._clocksItem.label.text = 'GPU clocks: not queried (GPU asleep)';
+            return;
+        }
+
+        let info = null;
+        try {
+            info = await queryNvidiaSmi(this._nvidiaSmi, cancellable);
+        } catch (e) {
+            if (cancellable.is_cancelled())
+                return;
+            console.warn(`${this._name}: nvidia-smi failed:`, e);
+        }
+        if (cancellable.is_cancelled())
+            return;
+        if (!info) {
+            this._clocksItem.label.text = 'GPU clocks: unavailable';
+            return;
+        }
+        const power = info.power === null ? '' : ` · ${info.power} W`;
+        this._clocksItem.label.text =
+            `${info.pstate} · ${info.gpuClock} MHz (mem ${info.memClock} MHz)${power}`;
+    }
+
     async _write(path, value) {
         try {
             await writeSysfs(path, value, this._cancellable);
@@ -280,6 +385,7 @@ class MsiShiftModeIndicator extends PanelMenu.Button {
     // whoever destroys the actor (disable() or GNOME Shell itself).
     _onDestroy() {
         this._cancellable.cancel();
+        this._setClocksPolling(false);
         if (this._timeoutId) {
             GLib.source_remove(this._timeoutId);
             this._timeoutId = 0;
