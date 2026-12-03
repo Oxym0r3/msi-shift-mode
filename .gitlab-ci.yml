@@ -46,12 +46,12 @@ shellcheck:
   script:
     - shellcheck pack.sh
 
-systemd-unit:
+udev-rules:
   stage: lint
   image: debian:trixie-slim
   script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends systemd >/dev/null
-    - systemd-analyze verify system/msi-shift-mode-permissions.service
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends udev >/dev/null
+    - udevadm verify --no-style system/*.rules
 
 build:
   stage: build

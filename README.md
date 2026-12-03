@@ -57,20 +57,28 @@ cat /sys/devices/platform/msi-ec/available_shift_modes
 ### 1. Allow your user to change the mode
 
 The msi-ec sysfs files are only writable by root. The extension runs as your
-user, so give a dedicated group write access to them at every boot:
+user, so give a dedicated group write access to them. A udev rule does it
+every time msi-ec binds to its device (at boot, and after a module reload):
 
 ```sh
 sudo groupadd --system msi-ec
 sudo usermod -aG msi-ec "$USER"
-sudo cp system/msi-shift-mode-permissions.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now msi-shift-mode-permissions.service
+sudo cp system/90-msi-shift-mode.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+sudo udevadm trigger --action=add /sys/devices/platform/msi-ec
 ```
 
-Log out and back in for the group membership to apply, then check:
+The last command applies the rule right away, without rebooting. Check:
 
 ```sh
 ls -l /sys/devices/platform/msi-ec/shift_mode   # -rw-rw-r-- root msi-ec
+```
+
+Then **reboot** for the group membership to reach GNOME Shell. Logging out
+is often not enough: GNOME Shell is started by your systemd user manager,
+which can survive a logout and keeps your old groups. After the reboot:
+
+```sh
 id -nG | grep -w msi-ec
 ```
 
@@ -93,25 +101,31 @@ From source:
 gnome-extensions install --force msi-shift-mode@anonewk.shell-extension.zip
 ```
 
-Log out and back in (required on Wayland), then:
+On Wayland, GNOME Shell only discovers a new extension, or loads a new
+version of an installed one, when it starts. If you haven't rebooted since
+step 1, install the extension first and do that single reboot now. Otherwise
+log out and back in. Then:
 
 ```sh
 gnome-extensions enable msi-shift-mode@anonewk
 ```
 
+On X11, pressing <kbd>Alt</kbd>+<kbd>F2</kbd>, typing `r` and pressing Enter
+restarts GNOME Shell instead.
+
 ### Optional: apply a default mode at boot
 
-To start every session in `comfort` (or `turbo`, `eco`), add a drop-in to the
-service:
+The EC doesn't remember the mode across reboots. To start in `comfort` (or
+`turbo`, `eco`: one of `available_shift_modes`), add a second udev rule:
 
 ```sh
-sudo systemctl edit msi-shift-mode-permissions.service
+echo 'ACTION=="add|bind", SUBSYSTEM=="platform", KERNEL=="msi-ec", DRIVER=="msi-ec", ATTR{shift_mode}="comfort"' \
+  | sudo tee /etc/udev/rules.d/91-msi-shift-mode-default.rules
+sudo udevadm control --reload
 ```
 
-```ini
-[Service]
-ExecStartPre=/bin/sh -c 'echo comfort > /sys/devices/platform/msi-ec/shift_mode'
-```
+It is applied at boot and when the module is reloaded, not when you change
+the mode from the menu.
 
 ## Notes
 
@@ -134,9 +148,9 @@ firmware version (`fw_version`) and GNOME version.
 
 ```sh
 gnome-extensions uninstall msi-shift-mode@anonewk
-sudo systemctl disable --now msi-shift-mode-permissions.service
-sudo rm /etc/systemd/system/msi-shift-mode-permissions.service
-sudo systemctl daemon-reload
+sudo rm -f /etc/udev/rules.d/90-msi-shift-mode.rules \
+  /etc/udev/rules.d/91-msi-shift-mode-default.rules
+sudo udevadm control --reload
 sudo groupdel msi-ec
 ```
 

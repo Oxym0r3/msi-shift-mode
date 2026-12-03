@@ -1,0 +1,14 @@
+# Gives members of the "msi-ec" group write access to the msi-ec sysfs files
+# used by the MSI Shift Mode GNOME Shell extension.
+#
+# sysfs permissions are reset whenever the device is (re)created, so this runs
+# every time msi-ec binds to its platform device: at boot, and after the module
+# is reloaded. "bind" is the event sent once the driver has created its sysfs
+# attributes; "add" with DRIVER set covers the coldplug replay at boot, when
+# the device is already bound. Attributes the firmware doesn't expose are
+# skipped.
+#
+# Install: /etc/udev/rules.d/90-msi-shift-mode.rules
+
+ACTION=="add|bind", SUBSYSTEM=="platform", KERNEL=="msi-ec", DRIVER=="msi-ec", \
+  RUN+="/bin/sh -c 'cd /sys%p || exit 0; for f in shift_mode cooler_boost; do [ -e $$f ] && chgrp msi-ec $$f && chmod g+w $$f; done; exit 0'"
