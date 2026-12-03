@@ -94,10 +94,11 @@ supported by your firmware.
 
 ### 2. Install the extension
 
-From a release:
+From a release: download `msi-shift-mode-vX.Y.Z.shell-extension.zip` from the
+[releases page](https://gitlab.com/anonewk/msi-shift-mode/-/releases), then:
 
 ```sh
-gnome-extensions install --force msi-shift-mode@anonewk.shell-extension.zip
+gnome-extensions install --force msi-shift-mode-vX.Y.Z.shell-extension.zip
 ```
 
 From source:
