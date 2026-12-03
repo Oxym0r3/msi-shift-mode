@@ -98,14 +98,14 @@ release:
   release:
     tag_name: $CI_COMMIT_TAG
     name: "MSI Shift Mode $CI_COMMIT_TAG"
+    # No backticks here: the description goes through a shell, where they
+    # are command substitutions. An indented block is a Markdown code block.
     description: |
-      Install the zip below with:
+      Download msi-shift-mode-$CI_COMMIT_TAG.shell-extension.zip below, then install it with:
 
-      ```sh
-      gnome-extensions install --force msi-shift-mode-$CI_COMMIT_TAG.shell-extension.zip
-      ```
+          gnome-extensions install --force msi-shift-mode-$CI_COMMIT_TAG.shell-extension.zip
 
-      Then follow the setup in the README (msi-ec group and udev rule), and reboot.
+      Then follow the [setup in the README](https://gitlab.com/anonewk/msi-shift-mode#installation) (msi-ec group and udev rule), and reboot.
     assets:
       links:
         - name: "msi-shift-mode-$CI_COMMIT_TAG.shell-extension.zip"
