@@ -15,12 +15,15 @@ workflow:
 stages:
   - lint
   - build
+  - release
 
 default:
   interruptible: true
 
 variables:
   EXT_UUID: msi-shift-mode@anonewk
+  # Generic package registry: keeps release files forever, unlike job artifacts.
+  PACKAGE_URL: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/msi-shift-mode/${CI_COMMIT_TAG}/msi-shift-mode-${CI_COMMIT_TAG}.shell-extension.zip"
 
 eslint:
   stage: lint
@@ -68,3 +71,43 @@ build:
     paths:
       - "$EXT_UUID.shell-extension.zip"
     expire_in: 30 days
+
+# Release jobs only run for version tags (vX.Y.Z). The "metadata" job has
+# already checked that the tag matches version-name in metadata.json.
+.release-rules:
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+
+upload:
+  stage: release
+  extends: .release-rules
+  image: curlimages/curl:latest
+  needs: [build, metadata, shellcheck, udev-rules]
+  script:
+    - 'curl --fail-with-body --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "$EXT_UUID.shell-extension.zip" "$PACKAGE_URL"'
+
+release:
+  stage: release
+  extends: .release-rules
+  image: registry.gitlab.com/gitlab-org/cli:latest
+  needs: [upload]
+  variables:
+    GLAB_ENABLE_CI_AUTOLOGIN: "true"
+  script:
+    - echo "Creating release $CI_COMMIT_TAG"
+  release:
+    tag_name: $CI_COMMIT_TAG
+    name: "MSI Shift Mode $CI_COMMIT_TAG"
+    description: |
+      Install the zip below with:
+
+      ```sh
+      gnome-extensions install --force msi-shift-mode-$CI_COMMIT_TAG.shell-extension.zip
+      ```
+
+      Then follow the setup in the README (msi-ec group and udev rule), and reboot.
+    assets:
+      links:
+        - name: "msi-shift-mode-$CI_COMMIT_TAG.shell-extension.zip"
+          url: $PACKAGE_URL
+          link_type: package
