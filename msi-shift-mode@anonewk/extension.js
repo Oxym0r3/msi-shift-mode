@@ -45,7 +45,7 @@ const REFRESH_SECONDS = 5;
 // nvidia-smi is only run while the menu is open, at this interval.
 const CLOCKS_REFRESH_SECONDS = 2;
 const NVIDIA_SMI_QUERY = [
-    '--query-gpu=pstate,clocks.gr,clocks.mem,power.draw',
+    '--query-gpu=pstate,clocks.gr,clocks.mem,power.draw,memory.used,memory.total',
     '--format=csv,noheader,nounits',
 ];
 
@@ -86,8 +86,9 @@ async function writeSysfs(path, value, cancellable) {
     }
 }
 
-// Runs nvidia-smi and returns {pstate, gpuClock, memClock, power} (strings,
-// power may be null), or null if the output can't be parsed.
+// Runs nvidia-smi and returns {pstate, gpuClock, memClock, power, vramUsed,
+// vramTotal} (power may be null, VRAM in MiB may be NaN), or null if the
+// output can't be parsed.
 async function queryNvidiaSmi(nvidiaSmi, cancellable) {
     const proc = Gio.Subprocess.new([nvidiaSmi, ...NVIDIA_SMI_QUERY],
         Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
@@ -97,15 +98,17 @@ async function queryNvidiaSmi(nvidiaSmi, cancellable) {
         if (!proc.get_successful())
             return null;
         const fields = stdout.trim().split('\n')[0].split(',').map(f => f.trim());
-        if (fields.length < 4 || !/^P\d+$/.test(fields[0]))
+        if (fields.length < 6 || !/^P\d+$/.test(fields[0]))
             return null;
-        const [pstate, gpuClock, memClock, power] = fields;
+        const [pstate, gpuClock, memClock, power, vramUsed, vramTotal] = fields;
         const watts = Number.parseFloat(power);
         return {
             pstate,
             gpuClock,
             memClock,
             power: Number.isFinite(watts) ? watts.toFixed(1) : null,
+            vramUsed: Number.parseFloat(vramUsed),
+            vramTotal: Number.parseFloat(vramTotal),
         };
     } finally {
         cancellable.disconnect(onCancel);
@@ -177,6 +180,9 @@ class MsiShiftModeIndicator extends PanelMenu.Button {
         this._clocksItem = new PopupMenu.PopupMenuItem('', {reactive: false});
         this._clocksItem.visible = false;
         this.menu.addMenuItem(this._clocksItem);
+        this._vramItem = new PopupMenu.PopupMenuItem('', {reactive: false});
+        this._vramItem.visible = false;
+        this.menu.addMenuItem(this._vramItem);
 
         this.menu.addMenuItem(
             new PopupMenu.PopupSeparatorMenuItem('Performance mode'));
@@ -347,6 +353,7 @@ class MsiShiftModeIndicator extends PanelMenu.Button {
         this._clocksItem.visible = true;
         if (runtime !== 'active') {
             this._clocksItem.label.text = 'GPU clocks: not queried (GPU asleep)';
+            this._vramItem.visible = false;
             return;
         }
 
@@ -362,11 +369,22 @@ class MsiShiftModeIndicator extends PanelMenu.Button {
             return;
         if (!info) {
             this._clocksItem.label.text = 'GPU clocks: unavailable';
+            this._vramItem.visible = false;
             return;
         }
         const power = info.power === null ? '' : ` · ${info.power} W`;
         this._clocksItem.label.text =
             `${info.pstate} · ${info.gpuClock} MHz (mem ${info.memClock} MHz)${power}`;
+
+        const {vramUsed, vramTotal} = info;
+        this._vramItem.visible = Number.isFinite(vramUsed) &&
+            Number.isFinite(vramTotal) && vramTotal > 0;
+        if (this._vramItem.visible) {
+            const gib = mib => (mib / 1024).toFixed(1);
+            const percent = Math.round(vramUsed / vramTotal * 100);
+            this._vramItem.label.text =
+                `VRAM: ${gib(vramUsed)} / ${gib(vramTotal)} GiB (${percent} %)`;
+        }
     }
 
     async _write(path, value) {
